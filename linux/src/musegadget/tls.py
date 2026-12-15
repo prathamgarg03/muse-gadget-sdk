@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import ssl
+import sys
 import threading
 import warnings
 
@@ -126,6 +127,13 @@ def check_trust_store() -> list[str] | None:
     this can't, and so does a store URI in ``SSL_CERT_DIR`` or
     ``SSL_CERT_URI``.
     """
+    if sys.platform == "win32":
+        # Python's ssl trusts the Windows certificate stores there, not OpenSSL's files.
+        from musegadget import winplat
+        certificates = winplat.trust_store_certificates()
+        if certificates is None:
+            return None
+        return sorted({name for der in certificates if (name := distrusted_name(der))})
     paths = ssl.get_default_verify_paths()
     store = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     readable = False

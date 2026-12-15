@@ -64,6 +64,20 @@ def cmd_run(args: argparse.Namespace) -> int:
     from musegadget.service import run_service
 
     tls.client_context()
+    if sys.platform == "win32":
+        # The signed-in user, with a conservative command set (executor_windows.py).
+        from musegadget.executor_windows import WindowsExecutor
+
+        executor = WindowsExecutor()
+        try:
+            sdk_token = config.sdk_token()
+        except ValueError as exc:
+            log.warning("running without an SDK token: %s", exc)
+            sdk_token = None
+        log.info("musegadget %s: commands run as %s: %s", __version__, executor.account.name,
+                 ", ".join(executor.enabled))
+        run_service(identity.load_or_create(), executor, sdk_token)
+        return 0
     if os.geteuid() == 0:
         if not args.run_as:
             print("Pass --run-as ACCOUNT (the account whose permissions commands get).",
@@ -162,9 +176,16 @@ def cmd_send_user_msg(args: argparse.Namespace) -> int:
     if args.wait:
         request["wait"] = args.wait
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        if sys.platform == "win32":
+            from musegadget import winplat
+
+            sock = winplat.connect_local(config.socket_path(), timeout=10)
+        else:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        with sock:
             sock.settimeout(args.wait + 30 if args.wait else 90)
-            sock.connect(str(config.socket_path()))
+            if sys.platform != "win32":
+                sock.connect(str(config.socket_path()))
             sock.sendall(json.dumps(request).encode() + b"\n")
             reply = json.loads(sock.makefile("rb").readline())
     except (OSError, ValueError) as exc:

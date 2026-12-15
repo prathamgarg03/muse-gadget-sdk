@@ -66,6 +66,9 @@ def state(tmp_path, monkeypatch):
     monkeypatch.delenv(config.SDK_TOKEN_ENV, raising=False)
     monkeypatch.setitem(sys.modules, "musegadget.ble_server",
                         types.SimpleNamespace(BleServer=FakeBleServer))
+    # pair() takes the Windows backend there (ble_server_windows.py).
+    monkeypatch.setitem(sys.modules, "musegadget.ble_server_windows",
+                        types.SimpleNamespace(BleServer=FakeBleServer))
     monkeypatch.setattr(pair_module, "BLE_SHUTDOWN_DELAY_S", 0)
     (tmp_path / config.IDENTITY_FILE).write_text(json.dumps({"mac": "02:00:00:ab:cd:ef"}))
     return tmp_path

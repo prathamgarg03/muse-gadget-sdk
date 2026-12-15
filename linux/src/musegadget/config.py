@@ -17,19 +17,30 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
 import re
 import secrets
 import shutil
+import sys
+import time
 from pathlib import Path
+
+if sys.platform == "win32":
+    from musegadget import winplat
+else:
+    import fcntl
 
 STATE_DIR_ENV = "MUSEGADGET_STATE_DIR"
 SOCKET_ENV = "MUSEGADGET_SOCKET"
-DEFAULT_SOCKET = Path("/run/musegadget/musegadget.sock")
-DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
+if sys.platform == "win32":
+    # Per user, under %LOCALAPPDATA%\\musegadget (winplat.py); the socket is an endpoint file there.
+    DEFAULT_SOCKET = winplat.default_socket_path()
+    DEFAULT_STATE_DIR = winplat.default_state_dir()
+else:
+    DEFAULT_SOCKET = Path("/run/musegadget/musegadget.sock")
+    DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
 IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"
 SDK_TOKEN_ENV = "MUSEGADGET_SDK_TOKEN"
@@ -57,12 +68,15 @@ _LOCKED_FILES = (PAIRING_FILE, _NEXT_PAIRING_FILE)
 # Off by default; turn it on only for development.
 CUSTOM_SERVER_HOSTS_ENV = "MUSEGADGET_CUSTOM_SERVER_HOSTS"
 COMMANDS_DIR_ENV = "MUSEGADGET_COMMANDS_DIR"
-DEFAULT_COMMANDS_DIR = Path("/etc/musegadget/commands.d")
+DEFAULT_COMMANDS_DIR = (winplat.default_commands_dir() if sys.platform == "win32"
+                        else Path("/etc/musegadget/commands.d"))
 # mgst_ plus 43 canonical base64url characters, as issued by gadgets.muse.ai.
 _SDK_TOKEN = re.compile(r"mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
 # A node id as a pairing stores it (identity.py).
 NODE_ID_RE = re.compile(r"[a-z]+-[0-9a-f]{6}")
 NO_NODE_ID = "Saved pairing has no node id (it was made by an earlier version)."
+# Windows has no O_NOFOLLOW (and its os.open follows no POSIX symlinks into this directory).
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 def custom_server_hosts() -> bool:
@@ -164,10 +178,10 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
     while True:
         if name in _LOCKED_FILES:
             tmp = _tmp_path(path)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW
         else:
             tmp = path.parent / f".{path.name[:_COPY_NAME_CHARS]}.{secrets.token_hex(8)}.tmp"
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
         try:
             fd = os.open(tmp, flags, 0o600)
             break
@@ -178,11 +192,27 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
             json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def _replace(source: Path, target: Path) -> None:
+    """os.replace(); on Windows, retried briefly while another process has the target open or is replacing it
+    (Windows refuses that with "Access is denied", where POSIX's rename just takes the name)."""
+    if sys.platform != "win32":
+        os.replace(source, target)
+        return
+    for attempt in range(40):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.025 * (1 + attempt % 4))
 
 
 def _tmp_path(path: Path) -> Path:
@@ -224,8 +254,15 @@ def owner_lock(directory: Path | None = None):
     _make_dir(directory)
     fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        if sys.platform == "win32":
+            winplat.lock_fd(fd)
+            try:
+                yield
+            finally:
+                winplat.unlock_fd(fd)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
     finally:
         os.close(fd)   # and with it the lock
 
@@ -296,7 +333,7 @@ def save_pairing(record: dict, directory: Path | None = None) -> None:
             _drop_pending_report(directory)
             _drop_pairing_copies(directory)   # the earlier owner's
         try:
-            os.replace(directory / _NEXT_PAIRING_FILE, directory / PAIRING_FILE)
+            _replace(directory / _NEXT_PAIRING_FILE, directory / PAIRING_FILE)
         except OSError:
             # Not put in place: the new pairing goes, and, with the earlier owner's files gone, so does their pairing,
             # as an unpair leaves the device, rather than stay without them.

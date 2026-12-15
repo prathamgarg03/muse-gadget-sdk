@@ -31,6 +31,7 @@ import os
 import re
 import signal
 import socket
+import sys
 import time
 from dataclasses import dataclass, field
 
@@ -402,6 +403,10 @@ class Service:
         name the user gave their Muse, read once per connection, or null
         until it is known.
         """
+        if sys.platform == "win32":
+            # Loopback TCP plus a token in the endpoint file at ``path`` (winplat.py).
+            from musegadget import winplat
+            return await winplat.serve_local(self._handle_local, path, limit=MAX_LOCAL_REQUEST)
         path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         if path.exists():
             path.unlink()
@@ -847,7 +852,12 @@ def run_service(identity: Identity, executor: Executor, sdk_token: str | None = 
         service = make_service(identity=identity, executor=executor, sdk_token=sdk_token)
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(signum, service.stop)
+            if sys.platform == "win32":   # no loop signal handlers there; Ctrl-C and Ctrl-Break stop it
+                signal.signal(signum, lambda *_: loop.call_soon_threadsafe(service.stop))
+            else:
+                loop.add_signal_handler(signum, service.stop)
+        if sys.platform == "win32":
+            signal.signal(signal.SIGBREAK, lambda *_: loop.call_soon_threadsafe(service.stop))
         server = await service.serve_local(config.socket_path())
         try:
             await service.run()

@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -231,6 +232,9 @@ def _printable(text: str, limit: int) -> str:
 
 
 def _boot_id() -> str:
+    if sys.platform == "win32":
+        from musegadget import winplat
+        return winplat.boot_id()
     try:
         return _BOOT_ID.read_text(encoding="ascii").strip()
     except (OSError, ValueError):
@@ -238,6 +242,9 @@ def _boot_id() -> str:
 
 
 def _is_running(pid: int) -> bool:
+    if sys.platform == "win32":   # os.kill(pid, 0) would send it a Ctrl-C there
+        from musegadget import winplat
+        return winplat.is_running(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

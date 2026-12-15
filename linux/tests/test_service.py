@@ -21,6 +21,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -58,7 +59,11 @@ class FakeSession:
 
 
 async def ask(path: Path, payload: bytes) -> dict:
-    reader, writer = await asyncio.open_unix_connection(str(path))
+    if sys.platform == "win32":   # loopback TCP and the endpoint's token (winplat.py)
+        from musegadget import winplat
+        reader, writer = await winplat.open_local_connection(path, limit=2 ** 16)
+    else:
+        reader, writer = await asyncio.open_unix_connection(str(path))
     writer.write(payload)
     await writer.drain()
     reply = json.loads(await reader.readline())
@@ -69,7 +74,7 @@ async def ask(path: Path, payload: bytes) -> dict:
 def run_with_socket(check) -> None:
     async def scenario():
         # AF_UNIX paths are short on macOS, so avoid pytest's long tmp_path.
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=None if sys.platform == "win32" else "/tmp") as tmp:
             path = Path(tmp) / "mg.sock"
             service = Service(identity=Identity("02:00:00:00:00:01"),
                               executor=Executor(Account.current()))
@@ -84,7 +89,8 @@ def run_with_socket(check) -> None:
 
 def test_local_message_is_forwarded_to_the_live_session():
     async def check(service, path):
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o660
+        if sys.platform != "win32":   # an endpoint file there, not a socket
+            assert stat.S_IMODE(os.stat(path).st_mode) == 0o660
         session = FakeSession()
         service._current = session
         reply = await ask(path, json.dumps({"message": "hello from the ring"}).encode() + b"\n")
@@ -136,7 +142,11 @@ def test_local_message_can_carry_a_picture():
 def test_local_request_over_the_line_limit_gets_a_json_error():
     async def check(service, path):
         service._current = session = FakeSession()
-        reader, writer = await asyncio.open_unix_connection(str(path))
+        if sys.platform == "win32":
+            from musegadget import winplat
+            reader, writer = await winplat.open_local_connection(path, limit=2 ** 16)
+        else:
+            reader, writer = await asyncio.open_unix_connection(str(path))
         # Send the whole oversized line before reading, as the CLI does.
         writer.write(b'{"message": "' + b"x" * MAX_LOCAL_REQUEST + b'"}\n')
         await writer.drain()
@@ -221,7 +231,7 @@ def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_d
             return device_ws
 
         monkeypatch.setattr("musegadget.link_client._connect_within_origin", lambda: connect)
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=None if sys.platform == "win32" else "/tmp") as tmp:
             lamp = Lamp(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
             path = Path(tmp) / "mg.sock"
             server = await lamp.serve_local(path)

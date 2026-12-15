@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -113,7 +114,11 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     """
     tls.client_context()
     # BleServer needs D-Bus, which only a device that pairs has to install.
-    from musegadget.ble_server import BleServer
+    if sys.platform == "win32":
+        # WinRT's GattServiceProvider, through a helper built on first use (ble_server_windows.py).
+        from musegadget.ble_server_windows import BleServer
+    else:
+        from musegadget.ble_server import BleServer
 
     if config.load_json(config.PAIRING_FILE) and not force:
         return PairResult(PairOutcome.ALREADY_PAIRED)

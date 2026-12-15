@@ -21,6 +21,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -199,6 +200,9 @@ def _ssid_from_wpa_cli() -> str | None:
 
 def active_wifi_ssid() -> str | None:
     """SSID of the active Wi-Fi connection, via NetworkManager or wpa_supplicant."""
+    if sys.platform == "win32":
+        from musegadget import winplat
+        return winplat.active_wifi_ssid()
     return _ssid_from_nmcli() or _ssid_from_wpa_cli()
 
 

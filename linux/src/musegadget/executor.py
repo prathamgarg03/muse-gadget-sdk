@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import pwd
 import select
 import shutil
 import signal
@@ -35,6 +34,9 @@ import sys
 import time
 from dataclasses import dataclass
 from typing import Iterable
+
+if sys.platform != "win32":   # Windows: executor_windows.py
+    import pwd
 
 from musegadget import __version__, device_guide, reaper
 from musegadget.commands import DropInCommand, InvalidCommand
@@ -124,6 +126,10 @@ class Account:
 
     @classmethod
     def current(cls) -> "Account":
+        if sys.platform == "win32":   # no uids: the signed-in user, who runs the service
+            import getpass
+            from pathlib import Path
+            return cls(getpass.getuser(), 0, 0, str(Path.home()))
         entry = pwd.getpwuid(os.getuid())
         return cls(entry.pw_name, entry.pw_uid, entry.pw_gid, entry.pw_dir)
 

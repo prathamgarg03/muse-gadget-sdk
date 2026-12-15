@@ -21,6 +21,7 @@ import builtins
 import json
 import os
 import socket
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -36,10 +37,17 @@ def service(monkeypatch):
     """A one-shot local socket that records the request and says ok."""
     received = []
     # AF_UNIX paths are short on macOS, so avoid pytest's long tmp_path.
-    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+    windows = sys.platform == "win32"   # loopback TCP and an endpoint file with its token (winplat.py)
+    with tempfile.TemporaryDirectory(dir=None if windows else "/tmp") as tmp:
         path = Path(tmp) / "mg.sock"
-        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server.bind(str(path))
+        if windows:
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.bind(("127.0.0.1", 0))
+            path.write_text(json.dumps({"host": "127.0.0.1", "port": server.getsockname()[1],
+                                        "token": "t"}))
+        else:
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(path))
         server.listen(1)
         server.settimeout(10)
 
@@ -49,7 +57,10 @@ def service(monkeypatch):
             except OSError:
                 return
             with conn:
-                line = conn.makefile("rb").readline()
+                lines = conn.makefile("rb")
+                if windows and json.loads(lines.readline() or b"null") != {"auth": "t"}:
+                    return
+                line = lines.readline()
                 if line:
                     received.append(json.loads(line))
                     conn.sendall(b'{"ok": true}\n')
@@ -59,8 +70,11 @@ def service(monkeypatch):
         monkeypatch.setenv(config.SOCKET_ENV, str(path))
         yield received
         if thread.is_alive():  # nothing connected; wake the accept
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
-                wake.connect(str(path))
+            if windows:
+                socket.create_connection(server.getsockname(), timeout=5).close()
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
+                    wake.connect(str(path))
         thread.join(5)
         server.close()
 
