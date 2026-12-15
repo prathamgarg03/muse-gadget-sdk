@@ -103,3 +103,17 @@ limits" above); pair on another machine and copy `pairing.json` over. Verified
 end to end: after the Mac pairing, `musegadget run` on Windows registered with
 Muse, and `send-user-msg --wait` returned Instagram research. `../mcp/` has an
 MCP server for agents on top of it.
+
+To keep it running without a console, `windows\run_service.pyw` runs
+`musegadget run` under `pythonw.exe` and writes output to
+`%LOCALAPPDATA%\musegadget\musegadget.log` (rotated at 5 MB). The Scheduled
+Task used here runs it at logon and restarts it every minute if it exits:
+
+```powershell
+$py = "<venv>\Scripts\pythonw.exe"
+$a = New-ScheduledTaskAction -Execute $py -Argument '"<repo>\linux\windows\run_service.pyw"' -WorkingDirectory "<repo>\linux"
+$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+     -ExecutionTimeLimit 0 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+Register-ScheduledTask musegadget -Action $a -Trigger $t -Settings $s
+```
