@@ -25,14 +25,40 @@ Not ported (import-safe, simply unavailable): voice/video calls, wake word,
 `musegadget chat` (curses), `doctor`, `file.read`/`file.write`, drop-in
 commands, `install.sh`.
 
-## Known limitation: the advertised name
+## Pairing limits on Windows (tested with the iOS Muse app)
 
-Windows reserves the advertisement's Local Name for the OS. Setting
-`BluetoothLEAdvertisement.LocalName` throws, and a raw `0x09` data section is
-refused (verified on this PC). The GATT service UUID is advertised. The name a
-phone sees is the PC's Bluetooth name (its computer name), not
-`MuseGadgetXXXXXX`. If the Muse app finds devices only by name, pairing needs
-the radio's name changed for the session. See "Pairing" below.
+1. **The name.** Windows reserves the advertisement's Local Name: setting
+   `BluetoothLEAdvertisement.LocalName` throws, and a raw `0x09` section is
+   refused. The service is advertised under the radio's name (the computer
+   name), and the Muse app lists only `MuseGadget...` names. Fix that works:
+   set the adapter's `Local Name` (REG_BINARY, ASCII plus NUL) under
+   `HKLM\SYSTEM\CurrentControlSet\Enum\USB\<VID&PID>\<instance>\Device Parameters`,
+   then `pnputil /restart-device <instance>` (administrator). The app then
+   finds the PC, and the handshake, app consent and Wi-Fi list all work.
+2. **The MTU (blocking).** The iPhone and Windows agree on an ATT MTU of 527,
+   so the app writes `provision_v2` in 524-byte chunks, over the 512-byte
+   attribute limit, and Windows drops them before they reach the helper. The
+   app spins on the Wi-Fi step, then says "Couldn't connect to device". This
+   is the symptom AGENTS.md describes for BlueZ without `ExchangeMTU = 256`.
+   Windows has no API or setting to cap a GATT server's MTU
+   (`GattSession.MaxPduSize` is read-only), so pairing can't finish on
+   Windows itself.
+
+**What works:** pair once on another machine with this PC's identity, then
+copy the pairing back (as `docs/raspberry-pi-2-headless.md` does). It was done
+on a Mac with Meta's `anant/macos-client` branch:
+
+1. Copy `identity.json` and `sdk_token` from `%LOCALAPPDATA%\musegadget\state`
+   into a private folder on the Mac, and run
+   `MUSEGADGET_STATE_DIR=<folder> musegadget pair` there. If the Mac's
+   `/etc/ssl/cert.pem` still has the distrusted roots, point `SSL_CERT_FILE`
+   at a copy without them (filter with `tls.distrusted_name`).
+2. In the Muse app, add `MG-mac`.
+3. Copy the new `pairing.json` back into Windows' state folder, delete the
+   folder on the Mac, and run `musegadget run` on Windows.
+
+Undo the radio rename afterwards: delete the `Local Name` value and restart
+the adapter.
 
 ## Tests on Windows
 
@@ -63,7 +89,7 @@ Windows branch: an endpoint file instead of an AF_UNIX socket, and the
 fake BLE server registered for `ble_server_windows` too.
 `tests/test_windows_port.py` covers the new modules.
 
-## Pairing on Windows
+## Running on Windows
 
 ```powershell
 $env:MUSEGADGET_SDK_TOKEN = '...'   # or put it in %LOCALAPPDATA%\musegadget\state\sdk_token
@@ -72,7 +98,8 @@ musegadget run                      # or windows\install.ps1 for a Scheduled Tas
 musegadget send-user-msg --wait 120 "question"
 ```
 
-In the Muse app: Settings > Devices > Developer mode > Allow community
-devices, then Add Device. Because of the name limitation above, the device may
-show up under this PC's Bluetooth name rather than `MuseGadgetXXXXXX`, or not
-at all if the app filters by name.
+`musegadget pair` on Windows itself stops at the Wi-Fi step (see "Pairing
+limits" above); pair on another machine and copy `pairing.json` over. Verified
+end to end: after the Mac pairing, `musegadget run` on Windows registered with
+Muse, and `send-user-msg --wait` returned Instagram research. `../mcp/` has an
+MCP server for agents on top of it.
